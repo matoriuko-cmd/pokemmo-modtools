@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PokeMMO主题制作工具 V1.27</title>
+<title>PokeMMO主题制作工具 V1.28</title>
 <style>
 
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -6554,9 +6554,9 @@ function applyThemeRevisionToInfoXml(xmlStr, themeRevision) {
   return src;
 }
 
-// 当前官方主题系统版本（Rev12，2026-12 客户端更新）
-// 客户端要求 >= 12，低于 12 的主题包会被判定过期、在主题列表里直接不显示
-const DEFAULT_THEME_REVISION = '12';
+// 当前官方主题系统版本（Rev14，2027-01 客户端更新）
+// 客户端要求 >= 14，低于 14 的主题包会被判定过期、在主题列表里直接不显示
+const DEFAULT_THEME_REVISION = '14';
 
 // 计算导出用的 theme_revision：
 // 比当前框架版本低的（比如老包的 8）统一抬到当前版本，避免客户端提示主题过时；
@@ -9408,11 +9408,11 @@ async function buildFrameworkThemeZip(frameworkData, screensState, themeInfo, ic
     });
     // 更新 scolor 引用：只有原始框架里已有 scolor 引用时才更新；没有则不添加（避免手机版强行加入电脑版路径）
     newXml = updateScolorRefInInfoXml(newXml, shinyColor);
-    // theme_revision：低于当前框架版本统一抬到 Rev12，保留作者写的更高版本
+    // theme_revision：低于当前框架版本统一抬到 Rev14，保留作者写的更高版本
     if (typeof window.applyThemeRevisionToInfoXml === 'function') {
       const baseRev = typeof window.resolveThemeRevision === 'function'
         ? window.resolveThemeRevision(themeInfo.themeRevision)
-        : '12';
+        : '14';
       newXml = window.applyThemeRevisionToInfoXml(newXml, baseRev);
     }
     zip.file(infoXmlPath, newXml);
@@ -50365,8 +50365,8 @@ function App() {
         description: data.info.description || '',
         weblink: data.info.weblink || '',
         themeName: data.info.themeName || '',
-        // 导入包自带的 theme_revision（老包如 8 / 11 会被抬到当前 Rev12）
-        themeRevision: String(Math.max(parseInt(data.info.theme_revision || '12', 10) || 12, 12)),
+        // 导入包自带的 theme_revision（老包如 8 / 11 / 12 会被抬到当前 Rev14）
+        themeRevision: String(Math.max(parseInt(data.info.theme_revision || '14', 10) || 14, 14)),
         staticThemeName: data.info.staticThemeName || '',
         icon: null,
         shinyColor: null,
@@ -51591,16 +51591,16 @@ function App() {
     className: "info-xml-hint"
   }, "theme_revision")), /*#__PURE__*/React.createElement("input", {
     type: "text",
-    value: themeInfo.themeRevision || '12',
+    value: themeInfo.themeRevision || '14',
     onChange: e => handleThemeInfoChange('themeRevision', e.target.value),
-    placeholder: "12"
+    placeholder: "14"
   }), /*#__PURE__*/React.createElement("div", {
     className: "info-xml-hint",
     style: {
       marginTop: 6,
       lineHeight: 1.5
     }
-  }, "官方主题系统版本号。Rev12 起客户端要求 ≥ 12，低于 12 会自动抬到 12；低于 12 的主题包在游戏主题列表里会直接看不到。")), /*#__PURE__*/React.createElement("div", {
+  }, "官方主题系统版本号。客户端现在要求 ≥ 14，低于 14 会自动抬到 14；低于 14 的主题包在游戏主题列表里会直接看不到。")), /*#__PURE__*/React.createElement("div", {
     className: "info-xml-field"
   }, /*#__PURE__*/React.createElement("label", null, "描述 ", /*#__PURE__*/React.createElement("span", {
     className: "info-xml-hint"
@@ -52161,7 +52161,7 @@ Object.assign(window, {
 
 
     // 应用版本号——用于验证线上部署是否生效
-    window.APP_VERSION = 'V1.27';
+    window.APP_VERSION = 'V1.28';
 
     /*EDITMODE-BEGIN*/
     var TWEAK_DEFAULTS = {
