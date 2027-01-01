@@ -170,7 +170,7 @@ footer{margin-top:20px;color:var(--mut);font-size:12px;text-align:center}
     </div>
 
     <footer data-i18n="footer">PokeMMO 主题更新器 · 基于 2026-12-16 官方 rev12 界面重置适配 · theme_revision 12 / ui_kit 显式 include / ui 资源放主题根 / 旧 HUD 兼容层</footer>
-    <div class="mono" id="verTag" style="text-align:center;font-size:11px;color:var(--mut);margin-top:6px">v238.134</div>
+    <div class="mono" id="verTag" style="text-align:center;font-size:11px;color:var(--mut);margin-top:6px">v238.135</div>
   </div>
 
   <!-- v238.44：右侧常驻图片修改窗口（替代原弹窗） -->
@@ -1230,38 +1230,99 @@ async function ensureRev14Modules(zip){
   }
   return { addedFiles, addedInc };
 }
-// 作者改过的官方文件：只补 rev14 新增的界面块，不改作者已有同名块
-const REV14_AUTHOR_SPECS = {
-  "default/ui/pc.xml": {
-    themes: ["pc-turnin-panel","pc-turnin-primary-button","pc-turnin-handle","pc-turnin-compact-slot","pc-turnin-badge","pc-turnin-drop-slot"],
-    images: ["pc-turnin-badge.background"]
-  },
-  "android/ui/android-pc.xml": {
-    themes: ["pc-turnin-panel","pc-turnin-primary-button","pc-turnin-handle","pc-turnin-compact-slot","pc-turnin-badge","pc-turnin-drop-slot"],
-    images: ["pc-turnin-badge.background"]
-  },
-  "default/main-widgets.xml": { themes: ["monster-select-row","item-select-row"] },
-  "android/android.xml": { themes: ["monster-select-row","item-select-row"] },
-  "default/ui/chat.xml": { themes: ["chat-monster-info-secret-shiny"] },
-  "default/ui/battle.xml": { themes: ["eff-nve","eff-se","eff-i","eff-e","eff-status"] },
-  "android/ui/android-battle.xml": { themes: ["eff-nve","eff-se","eff-i","eff-e","eff-status"] }
-};
-function mergeRev14ThemeDefs(curXml, offXml, allowed){
-  if(!offXml || !allowed || !allowed.length) return { text:curXml, added:0 };
-  const rootA = parseThemeTree(curXml), rootB = parseThemeTree(offXml);
-  const have = new Set(rootA.children.map(c=>c.name));
-  const adds = [];
-  for(const oc of rootB.children){
-    if(!oc.name || !allowed.includes(oc.name) || have.has(oc.name)) continue;
-    adds.push(offXml.slice(oc.openStart, oc.end));
-    have.add(oc.name);
-  }
-  if(!adds.length) return { text:curXml, added:0 };
-  const close = curXml.toLowerCase().lastIndexOf("</themes>");
-  if(close < 0) return { text:curXml, added:0 };
+// v238.135：作者文件可能把官方定义放在不同目录，或把新版子块塞在旧父块里面；
+// 这里统一按“官方 rev13 → rev14 新增的节点路径”在作者文件里找同样的父级位置补进去，
+// 不覆盖作者已有同名块，也不靠写死目录名。
+function rev14TreeInfo(xml){
+  const root = parseThemeTree(xml);
+  const paths = new Set(), map = new Map();
+  const walk = (node, prefix)=>{
+    for(const c of node.children){
+      if(!c.name) continue;
+      const path = prefix ? prefix + "/" + c.name : c.name;
+      paths.add(path);
+      if(!map.has(path)) map.set(path, c);
+      walk(c, path);
+    }
+  };
+  walk(root, "");
+  return { root, paths, map };
+}
+function mergeRev14NewBlocks(curXml, offXml, prevXml){
+  if(!offXml || !prevXml) return { text:curXml, added:0, refs:[] };
+  const cur = rev14TreeInfo(curXml);
+  const prevPaths = rev14TreeInfo(prevXml).paths;
+  const newNodes = [];
+  const walkOff = (node, prefix)=>{
+    for(const c of node.children){
+      if(!c.name) continue;
+      const path = prefix ? prefix + "/" + c.name : c.name;
+      if(!prevPaths.has(path)){
+        newNodes.push({ path, name:c.name, parentPath:prefix, raw:offXml.slice(c.openStart, c.end) });
+      }
+      walkOff(c, path);
+    }
+  };
+  walkOff(parseThemeTree(offXml), "");
+  if(!newNodes.length) return { text:curXml, added:0, refs:[] };
   const eol = /\r\n/.test(curXml) ? "\r\n" : "\n";
-  const ins = adds.map(s=>s.replace(/\r\n/g,"\n").replace(/\n/g,eol)).join(eol);
-  return { text:curXml.slice(0, close) + eol + ins + eol + curXml.slice(close), added: adds.length };
+  const insAt = new Map();
+  const addIns = (pos, txt)=>{ if(pos >= 0) insAt.set(pos, (insAt.get(pos) || "") + txt); };
+  const refs = [];
+  let added = 0;
+  for(const nn of newNodes){
+    if(!nn.raw || cur.paths.has(nn.path)) continue;
+    let parentNode = null;
+    if(nn.parentPath){
+      parentNode = cur.map.get(nn.parentPath) || null;
+      if(!parentNode){
+        const lastName = nn.parentPath.split("/").pop();
+        for(const nd of cur.map.values()){
+          if(nd.name === lastName){ parentNode = nd; break; }
+        }
+      }
+    }
+    if(nn.parentPath){
+      if(!parentNode || parentNode.closeStart == null) continue;
+      if(parentNode.children.some(x=>x.name === nn.name)) continue;
+    } else if(nn.parentPath === "") {
+      // 顶层主题：检查作者是否已有同名顶层块
+      const existingRoot = cur.map.get(nn.name);
+      if(existingRoot && existingRoot.parent && existingRoot.parent.isRoot) continue;
+    }
+    let pos = -1;
+    if(parentNode) pos = parentNode.closeStart;
+    else pos = curXml.toLowerCase().lastIndexOf("</themes>");
+    if(pos < 0) continue;
+    addIns(pos, eol + nn.raw);
+    added++;
+    for(const im of nn.raw.matchAll(/<image>([^<]+)<\/image>/g)) refs.push(im[1].trim());
+  }
+  if(!added) return { text:curXml, added:0, refs:[] };
+  let out = curXml;
+  const ops = [...insAt.entries()].map(([pos,text])=>({start:pos,end:pos,text})).sort((a,b)=>b.start-a.start);
+  for(const op of ops) out = out.slice(0, op.start) + op.text + out.slice(op.end);
+  return { text:out, added, refs };
+}
+const REV14_AUTHOR_SPECS = {
+  "default/ui/pc.xml": { images: ["pc-turnin-badge.background"] },
+  "android/ui/android-pc.xml": { images: ["pc-turnin-badge.background"] },
+  "default/main-widgets.xml": {},
+  "android/android.xml": {},
+  "default/ui/chat.xml": {},
+  "default/ui/battle.xml": {},
+  "android/ui/android-battle.xml": {}
+};
+function rev14AuthorKeysForPath(p){
+  const keys = new Set();
+  const k = relKey(p);
+  if(k && REV14_AUTHOR_SPECS[k]) keys.add(k);
+  // 兼容作者把官方文件换了目录但文件名仍一致（如 default/ui/android-pc.xml）
+  const base = (p.split("/").pop() || "").toLowerCase();
+  for(const key of Object.keys(REV14_AUTHOR_SPECS)){
+    if(key.split("/").pop().toLowerCase() === base) keys.add(key);
+  }
+  return [...keys];
 }
 function mergeRev14ImageDefs(curXml, offXml, allowed){
   if(!offXml || !allowed || !allowed.length) return { text:curXml, added:0 };
@@ -1298,28 +1359,35 @@ function mergeRev14ImageDefs(curXml, offXml, allowed){
   return { text:out, added };
 }
 async function mergeRev14AuthorFiles(zip){
-  const changed = [];
+  const changed = [], newRefs = new Set();
   for(const p of Object.keys(zip.files)){
     const f = zip.files[p];
     if(!f || f.dir || !/\.xml$/i.test(p)) continue;
-    const key = relKey(p);
-    if(!key || !REV14_AUTHOR_SPECS[key]) continue;
+    const keys = rev14AuthorKeysForPath(p);
+    if(!keys.length) continue;
     const txt = await readText(zip, p);
     if(txt == null) continue;
-    if(R13H[key] && hashText(txt) === R13H[key]) continue; // 已是 rev14 官方原版
-    const off = R13F[key] && R13F[key].d;
-    if(!off) continue;
-    const spec = REV14_AUTHOR_SPECS[key];
     let out = txt, n = 0;
-    const mt = mergeRev14ThemeDefs(out, off, spec.themes);
-    if(mt.added){ out = mt.text; n += mt.added; }
-    if(spec.images){
-      const mi = mergeRev14ImageDefs(out, off, spec.images);
-      if(mi.added){ out = mi.text; n += mi.added; }
+    for(const key of keys){
+      if(R13H[key] && hashText(txt) === R13H[key]) continue; // 已是 rev14 官方原版
+      const off = R13F[key] && R13F[key].d;
+      const rev13File = RES.REV13 && RES.REV13.files && RES.REV13.files[key];
+      const prev = rev13File && rev13File.d;
+      if(!off || !prev) continue;
+      const spec = REV14_AUTHOR_SPECS[key];
+      const mt = mergeRev14NewBlocks(out, off, prev);
+      if(mt.added){
+        out = mt.text; n += mt.added;
+        for(const r of mt.refs) newRefs.add(r);
+      }
+      if(spec && spec.images){
+        const mi = mergeRev14ImageDefs(out, off, spec.images);
+        if(mi.added){ out = mi.text; n += mi.added; }
+      }
     }
     if(n){ zip.file(p, out); changed.push(p + "(+" + n + ")"); }
   }
-  return changed;
+  return { changed, refs:[...newRefs] };
 }
 // 手机端 rev14 新增交易面板底图别名 pc-turnin-panel.background：作者自定义 gfx 补一行 area
 async function patchRev14GfxFiles(zip){
@@ -1384,8 +1452,9 @@ function addImageDefToFile(txt, fileAttr, raw){
   }
   return before + eol + rawN + eol + txt.slice(blk.closeStart);
 }
-async function ensureRev14ImageDefs(zip){
+async function ensureRev14ImageDefs(zip, extraRefs){
   const refs = new Set();
+  if(extraRefs) for(const r of extraRefs) if(r) refs.add(r);
   for(const p of Object.keys(zip.files)){
     const f = zip.files[p];
     if(!f || f.dir || !/\.xml$/i.test(p) || !REV14_NEW_MODULE_RE.test(p)) continue;
@@ -1432,12 +1501,68 @@ async function ensureRev14ImageDefs(zip){
   }
   return added;
 }
+// v238.135：新版交易/发送格子状态 turninSending：作者自定义 gfx 的 pc-slot.background 里
+// 旧 select 若没写这个状态，补上对应 alias（只加缺失条件，不动作者其它样式）。
+function patchRev14GfxTurninStatesText(txt){
+  if(!/name="pc-slot\.background"/.test(txt)) return txt;
+  const m = /<composed\b[^>]*\bname="pc-slot\.background"[^>]*>/.exec(txt);
+  if(!m) return txt;
+  const close = txt.indexOf("</composed>", m.index + m[0].length);
+  if(close < 0) return txt;
+  let block = txt.slice(m.index, close + "</composed>".length);
+  const eol = /\r\n/.test(block) ? "\r\n" : "\n";
+  const findSelect = (marker)=>{
+    const re = /<select\b[^>]*>[\s\S]*?<\/select\s*>/g;
+    let sm;
+    while((sm = re.exec(block))) if(sm[0].includes(marker)) return sm;
+    return null;
+  };
+  const insertAfterOpen = (sel, line)=>{
+    const idx = block.indexOf(sel[0]);
+    if(idx < 0) return false;
+    const openEnd = idx + sel[0].indexOf(">") + 1;
+    const lineStart = block.lastIndexOf("\n", idx) + 1;
+    const openIndent = (block.slice(lineStart, idx).match(/^[ \t]*/) || [""])[0];
+    const rest = block.slice(openEnd);
+    const nm = /^\s*\r?\n([ \t]*)\S/.exec(rest);
+    const ind = nm ? nm[1] : (openIndent + "\t");
+    block = block.slice(0, openEnd) + eol + ind + line + block.slice(openEnd);
+    return true;
+  };
+  let changed = false;
+  if(!block.includes("turninSending")){
+    const inner = findSelect("pcslot.inner.filtered");
+    if(inner && insertAfterOpen(inner, '<alias ref="pcslot.inner.active" if="turninSending"/>')) changed = true;
+    const border = findSelect("multiselectActive");
+    const borderSel = border && border[0].includes("pcslot.border.default") ? border : findSelect("pcslot.border.default");
+    if(borderSel && insertAfterOpen(borderSel, '<alias if="turninSending" ref="pcslot.border.selected" tint="#FFFF9E3D"/>')) changed = true;
+    const before = block;
+    block = block.replace(/(<alias\b[^>]*\bref="pcslot\.border\.filtered"[^>]*\bif=")(filtered)(")/g, "$1filtered + !turninSending$3");
+    if(block !== before) changed = true;
+  }
+  if(!changed) return txt;
+  return txt.slice(0, m.index) + block + txt.slice(close + "</composed>".length);
+}
+async function patchRev14GfxTurninStates(zip){
+  let n = 0;
+  for(const p of Object.keys(zip.files)){
+    const f = zip.files[p];
+    if(!f || f.dir || !/\.xml$/i.test(p) || /(^|\/)info\.xml$/i.test(p)) continue;
+    const txt = await readText(zip, p);
+    if(!txt) continue;
+    const out = patchRev14GfxTurninStatesText(txt);
+    if(out !== txt){ zip.file(p, out); n++; }
+  }
+  return n;
+}
 async function migrateRev14Rules(zip){
   const m = await ensureRev14Modules(zip);
-  const merges = await mergeRev14AuthorFiles(zip);
+  const mergeRes = await mergeRev14AuthorFiles(zip);
+  const combines = mergeRes.changed;
   const gfxN = await patchRev14GfxFiles(zip);
-  const imgDefs = await ensureRev14ImageDefs(zip);
-  return { addedFiles: m.addedFiles, addedInc: m.addedInc, merges, gfxN, imgDefs };
+  const gfxStateN = await patchRev14GfxTurninStates(zip);
+  const imgDefs = await ensureRev14ImageDefs(zip, mergeRes.refs);
+  return { addedFiles: m.addedFiles, addedInc: m.addedInc, merges: combines, gfxN, gfxStateN, imgDefs };
 }
 
 /* ---------- v238.125：rev12→rev13 通用迁移（手机/电脑共用） ---------- */
@@ -4343,12 +4468,13 @@ async function runFix(zip, opts){
   if(upg.modified.length) log(minimal ? "rev12_manual_minimal" : "rev12_manual", "manual", upg.modified.join("、"));
   // ①.6 v238.133：rev14 新增模块（精灵助手/活动进度卡片）接入主题 + 作者自定义文件只补新定义
   const r14 = await migrateRev14Rules(zip);
-  if(r14.addedFiles.length || r14.addedInc.length || r14.merges.length || r14.gfxN || r14.imgDefs){
+  if(r14.addedFiles.length || r14.addedInc.length || r14.merges.length || r14.gfxN || r14.gfxStateN || r14.imgDefs){
     const r14parts = [];
     if(r14.addedFiles.length) r14parts.push("新增模块文件 " + r14.addedFiles.length + " 个");
     if(r14.addedInc.length) r14parts.push("补 include " + r14.addedInc.length + " 个主题入口");
     if(r14.merges.length) r14parts.push("作者文件补定义 " + r14.merges.length + " 个");
     if(r14.gfxN) r14parts.push("gfx 交易面板别名 " + r14.gfxN + " 处");
+    if(r14.gfxStateN) r14parts.push("交易格子状态 " + r14.gfxStateN + " 处");
     if(r14.imgDefs) r14parts.push("补齐官方图块定义 " + r14.imgDefs + " 处");
     log("rev14_rules","fix", r14parts.join("；"));
   }
